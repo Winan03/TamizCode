@@ -1,5 +1,5 @@
 # Descarga primero el archivo GGUF desde Hugging Face (recomendado para 4 GB VRAM):
-#   hf download <tu-usuario>/TamizCode-4B-GGUF tamizcode-4b-Q4_K_S.gguf --local-dir ./models
+#   hf download Jefer21/TamizCode-4B-GGUF tamizcode-4b-Q4_K_S.gguf --local-dir ./models
 # Luego crea el modelo en Ollama:
 #   ollama create tamizcode -f Modelfile.example
 

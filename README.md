@@ -1,9 +1,26 @@
 # TamizCode CLI
 
+[![License](https://img.shields.io/badge/License-Apache_2.0-0f766e.svg)](./LICENSE)
+[![Model on Hugging Face](https://img.shields.io/badge/HuggingFace-Jefer21%2FTamizCode--4B--GGUF-ffd21e.svg)](https://huggingface.co/Jefer21/TamizCode-4B-GGUF)
+[![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab.svg)](https://www.python.org/)
+[![Ollama](https://img.shields.io/badge/Runtime-Ollama%20%7C%20llama.cpp-111827.svg)](https://ollama.com/)
+
 **Auditor local de seguridad de código (100% offline, diseñado para GPUs de 4 GB VRAM)** que combina extracción AST, inferencia local con **TamizCode-4B** vía Ollama, escaneo determinista de configuración/plantillas (`YAML`, `SQL`, `Jinja2`), integración opcional con `Bandit`/`Semgrep` y un **Gatekeeper** automático de parches.
 
 > **Licencia:** Apache 2.0 (libre para uso personal y comercial).  
-> **Modelo recomendado (4 GB VRAM):** `tamizcode-4b-Q4_K_S.gguf` (`2.38 GB`, `3.05 GB` VRAM con `ctx=4096`) disponible en Hugging Face (`<tu-usuario>/TamizCode-4B-GGUF`).
+> **Modelo recomendado (4 GB VRAM):** `tamizcode-4b-Q4_K_S.gguf` (`2.38 GB`, `3.05 GB` VRAM con `ctx=4096`) disponible en [Jefer21/TamizCode-4B-GGUF](https://huggingface.co/Jefer21/TamizCode-4B-GGUF).
+
+---
+
+## Stack Tecnológico y Herramientas
+
+| Capa | Tecnologías / Herramientas | Propósito |
+| :--- | :--- | :--- |
+| **Modelo Base y Fine-Tuning** | `Qwen/Qwen3-4B`, `PyTorch`, `Transformers`, `PEFT (QLoRA 4-bit NF4)`, `bitsandbytes`, `Accelerate` | Entrenamiento supervisado (*assistant-only loss*) en GPU NVIDIA L4 (24 GB) |
+| **Curación de Dataset Real** | `Tree-sitter` (`tree-sitter-language-pack`), `vLLM` (`Qwen2.5-Coder-14B-Instruct-AWQ`), `scikit-learn` (`GroupShuffleSplit`), `Semgrep Rules`, `CrossVul`, `CVEFixes` | Extracción de código real en 6 lenguajes, split 0% fuga por repositorio/commit y doble explicación técnica + clara |
+| **Compresión e Inferencia Local** | `llama.cpp` (`convert_hf_to_gguf`, `llama-imatrix`, `llama-quantize`, `llama-server`), `GGUF`, `Ollama` | Cuantización consciente de sensibilidad (`imatrix`) para correr en 3.05 GB VRAM locales |
+| **Harness CLI y Análisis Estático** | `Python 3.10+`, `ast` nativo, `requests`, `Bandit`, `Semgrep` (opcional), `git diff`, `unittest` | Extracción por función/método, auditoría incremental (`diff --staged`) y Gatekeeper de parches |
+| **Reportes y CI/CD** | `HTML5/CSS3/JS` autocontenido, `Markdown`, `JSON`, `SARIF 2.1.0` | Visor interactivo con filtros y diff antes/después + integración con GitHub Code Scanning |
 
 ---
 
@@ -50,8 +67,8 @@ Código fuente (.py + .yaml/.yml/.sql/.jinja2)
 ### 1. Instalar el CLI
 
 ```bash
-git clone https://github.com/<tu-usuario>/tamizcode.git
-cd tamizcode
+git clone https://github.com/Winan03/TamizCode.git
+cd TamizCode
 python -m venv .venv
 # Windows PowerShell:
 .\.venv\Scripts\Activate.ps1
@@ -67,7 +84,7 @@ pip install -e ".[sast]"
 
 ```bash
 pip install -U "huggingface_hub[cli]"
-hf download <tu-usuario>/TamizCode-4B-GGUF tamizcode-4b-Q4_K_S.gguf --local-dir ./models
+hf download Jefer21/TamizCode-4B-GGUF tamizcode-4b-Q4_K_S.gguf --local-dir ./models
 ollama create tamizcode -f Modelfile.example
 ```
 
