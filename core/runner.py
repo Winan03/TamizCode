@@ -10,10 +10,13 @@ from typing import Any, Callable, Optional
 from tamizcode_cli import __version__
 from tamizcode_cli.core.ast_extractor import (
     build_import_map,
-    extract_units,
+    detect_language,
+    extract_units_for_language,
     filter_units_by_lines,
-    iter_python_files,
+    iter_source_files,
+    prompt_language_name,
     resolve_imported_context,
+    tree_sitter_available,
 )
 from tamizcode_cli.core.deterministic import (
     run_bandit_count,
@@ -49,6 +52,8 @@ def run_audit(
     semgrep_config: str = "auto",
     timeout_s: float = 300.0,
     max_retries: int = 3,
+    source_files_override: Optional[list[Path]] = None,
+    source_line_filters: Optional[dict[Path, set[int]]] = None,
     python_files_override: Optional[list[Path]] = None,
     python_line_filters: Optional[dict[Path, set[int]]] = None,
     config_files_override: Optional[list[Path]] = None,
@@ -56,12 +61,18 @@ def run_audit(
     ollama_client: Optional[OllamaClient] = None,
     progress_cb: Optional[Callable[[str], None]] = None,
 ) -> dict[str, Any]:
-    """Execute AST+LLM audit and deterministic scanners on ``target``."""
+    """Execute multi-language AST/Tree-sitter + LLM audit and deterministic scanners on ``target``."""
     root = target.parent if target.is_file() else target
-    py_files = (
-        python_files_override
-        if python_files_override is not None
-        else iter_python_files(target, only=only)
+    effective_source_override = (
+        source_files_override if source_files_override is not None else python_files_override
+    )
+    effective_line_filters = (
+        source_line_filters if source_line_filters is not None else python_line_filters
+    )
+    source_files = (
+        effective_source_override
+        if effective_source_override is not None
+        else iter_source_files(target, only=only)
     )
 
     client = ollama_client or OllamaClient(
@@ -79,24 +90,32 @@ def run_audit(
     skipped_files: list[dict[str, str]] = []
 
     if not skip_llm:
-        for py_file in py_files:
-            rel_file = _relative_display(py_file, root)
-            text = py_file.read_text(encoding="utf-8-sig", errors="ignore")
+        for src_file in source_files:
+            rel_file = _relative_display(src_file, root)
+            lang = detect_language(src_file)
+            if not lang:
+                continue
+            text = src_file.read_text(encoding="utf-8-sig", errors="ignore")
             try:
-                imports, units = extract_units(text)
-                import_map = build_import_map(ast.parse(text), py_file, root) if use_context else {}
-            except SyntaxError as exc:
-                skipped_files.append({"file": rel_file, "reason": f"SyntaxError: {exc}"})
+                imports, units = extract_units_for_language(text, lang)
+                import_map = (
+                    build_import_map(ast.parse(text), src_file, root)
+                    if (use_context and lang == "python")
+                    else {}
+                )
+            except (SyntaxError, RuntimeError) as exc:
+                skipped_files.append({"file": rel_file, "reason": f"{type(exc).__name__}: {exc}"})
                 if progress_cb:
                     progress_cb(f"{rel_file}: [OMITIDO: {exc}]")
                 continue
 
-            if python_line_filters is not None:
-                allowed = python_line_filters.get(py_file.resolve())
+            if effective_line_filters is not None:
+                allowed = effective_line_filters.get(src_file.resolve())
                 units = filter_units_by_lines(units, allowed)
 
             header = f"{imports}\n\n" if imports else ""
             max_len = MAX_UNIT_CHARS - (MAX_CONTEXT_CHARS if use_context else 0)
+            prompt_lang = prompt_language_name(lang)
 
             for unit in units:
                 if len(unit.code) > max_len:
@@ -104,12 +123,12 @@ def run_audit(
 
                 ctx_text, ctx_used = (
                     resolve_imported_context(unit.code, import_map, root, MAX_CONTEXT_CHARS)
-                    if use_context
+                    if (use_context and lang == "python")
                     else ("", [])
                 )
 
-                bandit_before = run_bandit_count(header + unit.code)
-                res = client.audit_unit(unit.code, ctx_text)
+                bandit_before = run_bandit_count(header + unit.code) if lang == "python" else None
+                res = client.audit_unit(unit.code, ctx_text, language=prompt_lang)
 
                 patched: Optional[str] = None
                 patch_valid_syntax: Optional[bool] = None
@@ -121,8 +140,8 @@ def run_audit(
 
                 if res.is_vulnerable:
                     cleaned = clean_patched_code(res.raw_patched_code)
-                    syntax_ok = check_syntax(cleaned)
-                    if syntax_ok:
+                    syntax_ok = check_syntax(cleaned, lang=lang)
+                    if syntax_ok and lang == "python":
                         bandit_after = run_bandit_count(header + cleaned)
                     gate = evaluate_patch(
                         category=res.category,
@@ -130,6 +149,7 @@ def run_audit(
                         original_code=unit.code,
                         bandit_before=bandit_before,
                         bandit_after=bandit_after,
+                        lang=lang,
                     )
                     patched = gate.cleaned_code
                     patch_valid_syntax = gate.syntax_ok
@@ -140,6 +160,7 @@ def run_audit(
 
                 entry: dict[str, Any] = {
                     "source": "llm",
+                    "language": prompt_lang,
                     "file": rel_file,
                     "function": unit.name,
                     "line": unit.line,
@@ -169,7 +190,7 @@ def run_audit(
 
                 if progress_cb:
                     status_msg = (
-                        f"Auditando: {rel_file}::{unit.name} -> "
+                        f"Auditando [{prompt_lang}]: {rel_file}::{unit.name} -> "
                         f"Vuln={res.is_vulnerable} | CWE={res.category} | "
                         f"Gate={patch_status} | {res.tok_per_s} tok/s"
                     )
@@ -199,19 +220,23 @@ def run_audit(
         )
 
     if with_bandit:
-        bandit_files = python_files_override if python_files_override is not None else py_files
-        det_results.extend(scan_bandit_target(target, files=bandit_files))
+        bandit_files = [p for p in source_files if p.suffix.lower() == ".py"]
+        if bandit_files:
+            det_results.extend(scan_bandit_target(target, files=bandit_files))
 
     if with_semgrep:
         semgrep_files = (
-            (python_files_override or []) + (config_files_override or [])
-            if (python_files_override is not None or config_files_override is not None)
+            (effective_source_override or []) + (config_files_override or [])
+            if (effective_source_override is not None or config_files_override is not None)
             else None
         )
         if semgrep_files is None or semgrep_files:
             det_results.extend(
                 scan_semgrep_target(target, config=semgrep_config, files=semgrep_files)
             )
+
+    tools_info = tool_availability()
+    tools_info["tree_sitter"] = tree_sitter_available()
 
     return {
         "metadata": {
@@ -222,7 +247,7 @@ def run_audit(
             "model": model,
             "use_context": use_context,
             "skip_llm": skip_llm,
-            "tools_available": tool_availability(),
+            "tools_available": tools_info,
             "skipped_files": skipped_files,
         },
         "llm_findings": llm_results,

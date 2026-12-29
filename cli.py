@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from typing import Any, Optional
 
+from tamizcode_cli.core.ast_extractor import SUPPORTED_CODE_EXTENSIONS
 from tamizcode_cli.core.deterministic import CONFIG_EXTENSIONS
 from tamizcode_cli.core.ollama_client import DEFAULT_MODEL_NAME, DEFAULT_OLLAMA_URL
 from tamizcode_cli.core.runner import run_audit
@@ -312,10 +313,10 @@ def main(argv: Optional[list[str]] = None) -> int:
             print(f"Error en git diff ({repo_root}): {exc}", file=sys.stderr)
             return 2
 
-        py_files = sorted(
+        code_files = sorted(
             p
             for p, lines in changed_map.items()
-            if lines and p.is_file() and p.suffix.lower() == ".py"
+            if lines and p.is_file() and p.suffix.lower() in SUPPORTED_CODE_EXTENSIONS
         )
         cfg_files = sorted(
             p
@@ -325,7 +326,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             and p.name.lower() != "readme.rst"
             and p.suffix.lower() in CONFIG_EXTENSIONS
         )
-        py_filters = {p: changed_map[p] for p in py_files}
+        code_filters = {p: changed_map[p] for p in code_files}
         cfg_filters = {p: changed_map[p] for p in cfg_files}
 
         progress = None if args.quiet else (lambda msg: print(msg, file=sys.stderr, flush=True))
@@ -340,8 +341,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             semgrep_config=args.semgrep_config,
             timeout_s=args.timeout,
             max_retries=args.retries,
-            python_files_override=py_files,
-            python_line_filters=py_filters,
+            source_files_override=code_files,
+            source_line_filters=code_filters,
             config_files_override=cfg_files,
             config_line_filters=cfg_filters,
             progress_cb=progress,

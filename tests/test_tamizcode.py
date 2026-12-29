@@ -12,10 +12,22 @@ from unittest.mock import MagicMock, patch
 import requests
 
 from tamizcode_cli.cli import compute_exit_code, main, parse_git_diff_lines
-from tamizcode_cli.core.ast_extractor import extract_units, filter_units_by_lines
+from tamizcode_cli.core.ast_extractor import (
+    extract_units,
+    extract_units_for_language,
+    filter_units_by_lines,
+    iter_source_files,
+    tree_sitter_available,
+)
 from tamizcode_cli.core.deterministic import scan_deterministic_config
 from tamizcode_cli.core.gatekeeper import clean_patched_code, evaluate_patch, is_noop_patch
-from tamizcode_cli.core.ollama_client import OllamaClient, OllamaConfig, extract_json_block
+from tamizcode_cli.core.ollama_client import (
+    OllamaClient,
+    OllamaConfig,
+    build_audit_prompt,
+    extract_json_block,
+)
+from tamizcode_cli.core.runner import run_audit
 from tamizcode_cli.report import load_report_json, render_report
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -331,6 +343,135 @@ class TestReportsAndCli(unittest.TestCase):
         parsed = parse_git_diff_lines(sample, Path("/tmp/repo"))
         key = (Path("/tmp/repo") / "sqli/views.py").resolve()
         self.assertEqual(parsed[key], {15, 16, 17})
+
+
+@unittest.skipUnless(tree_sitter_available(), "Requires tree-sitter and tree-sitter-language-pack")
+class TestMultiLanguageSupport(unittest.TestCase):
+    def test_typescript_and_javascript_extraction(self) -> None:
+        ts_code = (
+            "import express from 'express';\n\n"
+            "export const login = async (req: any, res: any) => {\n"
+            "  return res.send(req.query.name);\n"
+            "};\n\n"
+            "class UserRepo {\n"
+            "  async getById(id: string) {\n"
+            "    return db.query('SELECT * FROM users WHERE id = ' + id);\n"
+            "  }\n"
+            "}\n"
+        )
+        imports, units = extract_units_for_language(ts_code, "typescript")
+        self.assertIn("import express", imports)
+        self.assertEqual([u.name for u in units], ["login", "UserRepo.getById"])
+        self.assertTrue(all(u.language == "typescript" for u in units))
+
+    def test_csharp_java_go_extraction(self) -> None:
+        cs_code = (
+            "using System;\n"
+            "namespace App {\n"
+            "  public class AuthService {\n"
+            "    public bool Check(string pwd) {\n"
+            "      return pwd == \"admin\";\n"
+            "    }\n"
+            "  }\n"
+            "}\n"
+        )
+        java_code = (
+            "import java.sql.*;\n"
+            "public class UserDao {\n"
+            "  public User find(String id) {\n"
+            "    return null;\n"
+            "  }\n"
+            "}\n"
+        )
+        go_code = (
+            "package auth\n"
+            "import \"database/sql\"\n"
+            "func (r *Repo) GetUser(db *sql.DB, id string) error {\n"
+            "  _, err := db.Query(\"SELECT * FROM u WHERE id = \" + id)\n"
+            "  return err\n"
+            "}\n"
+            "func Health() string { return \"ok\" }\n"
+        )
+        _, cs_units = extract_units_for_language(cs_code, "csharp")
+        _, java_units = extract_units_for_language(java_code, "java")
+        _, go_units = extract_units_for_language(go_code, "go")
+
+        self.assertEqual([u.name for u in cs_units], ["App.AuthService.Check"])
+        self.assertEqual([u.name for u in java_units], ["UserDao.find"])
+        self.assertEqual([u.name for u in go_units], ["Repo.GetUser", "Health"])
+
+    def test_multilang_gatekeeper_syntax_sqli_crypto_and_noop(self) -> None:
+        # Broken TypeScript syntax is rejected
+        bad_ts = evaluate_patch("CWE-79", "function broken( { return 1;", lang="typescript")
+        self.assertEqual(bad_ts.patch_status, "rejected")
+        self.assertIn("syntax_error", bad_ts.reasons)
+
+        # Standalone class method in C# parses cleanly and checks parameterized SQL
+        orig_cs = 'public void Get(string id) { var q = "SELECT * FROM u WHERE id=" + id; }'
+        good_cs = (
+            'public void Get(string id) { var cmd = new SqlCommand("SELECT * FROM u WHERE id=@id"); '
+            'cmd.Parameters.AddWithValue("@id", id); }'
+        )
+        res_cs_ok = evaluate_patch("CWE-89", good_cs, original_code=orig_cs, lang="csharp")
+        self.assertEqual(res_cs_ok.patch_status, "ready_for_review")
+
+        bad_cs = 'public void Get(string id) { var q = "SELECT * FROM u WHERE id=" + id.Trim(); }'
+        res_cs_bad = evaluate_patch("CWE-89", bad_cs, original_code=orig_cs, lang="csharp")
+        self.assertEqual(res_cs_bad.patch_status, "manual_review")
+        self.assertIn("missing_parameterized_query_in_patch", res_cs_bad.reasons)
+
+        # Weak hash in JS blocked, bcrypt allowed
+        weak_js = "function hashPwd(p) { return crypto.createHash('md5').update(p).digest('hex'); }"
+        res_js_weak = evaluate_patch("CWE-328", weak_js, original_code="function hashPwd(p) { return p; }", lang="javascript")
+        self.assertEqual(res_js_weak.patch_status, "manual_review")
+        self.assertIn("weak_or_unsalted_hash_in_patch", res_js_weak.reasons)
+
+        good_go = "func HashPwd(p []byte) ([]byte, error) { return bcrypt.GenerateFromPassword(p, 12) }"
+        res_go_ok = evaluate_patch("CWE-328", good_go, original_code="func HashPwd(p []byte) []byte { return p }", lang="go")
+        self.assertEqual(res_go_ok.patch_status, "ready_for_review")
+
+        # Comment-only patch in Java detected as noop_patch
+        orig_java = "public int run(int x) { return x + 1; }"
+        comment_java = "public int run(int x) {\n  // TODO sanitize\n  return x + 1;\n}"
+        self.assertTrue(is_noop_patch(orig_java, comment_java, lang="java"))
+
+    def test_multilang_prompt_and_runner_end_to_end(self) -> None:
+        prompt = build_audit_prompt("func A() {}", language="go")
+        self.assertIn("Audita el siguiente fragmento en go:", prompt)
+        self.assertIn("```go\nfunc A() {}\n```", prompt)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "app.py").write_text("def ok():\n    return 1\n", encoding="utf-8")
+            (root / "api.ts").write_text("export function ping(): string { return 'pong'; }\n", encoding="utf-8")
+            (root / "Svc.cs").write_text("public class Svc { public int Run() { return 1; } }\n", encoding="utf-8")
+            (root / "node_modules").mkdir()
+            (root / "node_modules" / "ignored.js").write_text("function skip() {}\n", encoding="utf-8")
+
+            found = iter_source_files(root)
+            self.assertEqual({p.name for p in found}, {"app.py", "api.ts", "Svc.cs"})
+
+            with patch("tamizcode_cli.core.runner.OllamaClient.audit_unit") as mock_audit:
+                from tamizcode_cli.core.ollama_client import OllamaAuditResult
+
+                mock_audit.return_value = OllamaAuditResult(
+                    raw_content="{}",
+                    parsed={"is_vulnerable": False},
+                    json_valid=True,
+                    is_vulnerable=False,
+                    category="NONE",
+                    severity="None",
+                    technical_analysis="ok",
+                    plain_explanation="ok",
+                    raw_patched_code="",
+                    elapsed_s=0.1,
+                    tok_per_s=15.0,
+                )
+                report = run_audit(root, model="tamizcode-v3")
+
+            self.assertEqual(len(report["llm_findings"]), 3)
+            self.assertEqual({f["language"] for f in report["llm_findings"]}, {"python", "typescript", "csharp"})
+            self.assertTrue(report["metadata"]["tools_available"]["tree_sitter"])
 
 
 if __name__ == "__main__":

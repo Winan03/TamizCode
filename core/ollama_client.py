@@ -73,13 +73,14 @@ def extract_json_block(text: str) -> Optional[dict[str, Any]]:
         return None
 
 
-def build_audit_prompt(unit_code: str, context: str = "") -> str:
-    """Build the standardized TamizCode audit prompt."""
-    context_block = f"[CONTEXTO IMPORTADO]\n```python\n{context}\n```\n\n" if context else ""
+def build_audit_prompt(unit_code: str, context: str = "", language: str = "python") -> str:
+    """Build the standardized TamizCode audit prompt for any supported language."""
+    lang_tag = "typescript" if language == "tsx" else (language or "python")
+    context_block = f"[CONTEXTO IMPORTADO]\n```{lang_tag}\n{context}\n```\n\n" if context else ""
     return (
-        "Audita el siguiente fragmento en python:\n\n"
+        f"Audita el siguiente fragmento en {lang_tag}:\n\n"
         f"{context_block}"
-        f"[FUNCIÓN A AUDITAR]\n```python\n{unit_code}\n```"
+        f"[FUNCIÓN A AUDITAR]\n```{lang_tag}\n{unit_code}\n```"
     )
 
 
@@ -136,9 +137,11 @@ class OllamaClient:
             f"Error al consultar Ollama ({self.config.url}) tras {attempts} intentos: {last_exc}"
         ) from last_exc
 
-    def audit_unit(self, unit_code: str, context: str = "") -> OllamaAuditResult:
-        """Audit a single Python unit and normalize the model JSON response."""
-        prompt = build_audit_prompt(unit_code, context)
+    def audit_unit(
+        self, unit_code: str, context: str = "", language: str = "python"
+    ) -> OllamaAuditResult:
+        """Audit a single code unit and normalize the model JSON response."""
+        prompt = build_audit_prompt(unit_code, context, language=language)
         try:
             data, elapsed = self.chat_with_retries(prompt)
         except Exception as exc:

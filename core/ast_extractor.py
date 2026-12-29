@@ -1,4 +1,4 @@
-"""AST-based Python unit extraction and optional imported context resolution."""
+"""AST/Tree-sitter multi-language code unit extraction and Python import context resolution."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import ast
 import textwrap
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Any, Iterable, Optional
 
 DEFAULT_IGNORED_DIRS = {
     ".git",
@@ -16,19 +16,106 @@ DEFAULT_IGNORED_DIRS = {
     "venv",
     "__pycache__",
     "node_modules",
+    "dist",
+    "build",
+    "bin",
+    "obj",
+    "target",
     ".mypy_cache",
     ".pytest_cache",
+}
+
+SUPPORTED_CODE_EXTENSIONS: dict[str, str] = {
+    ".py": "python",
+    ".ts": "typescript",
+    ".tsx": "tsx",
+    ".js": "javascript",
+    ".jsx": "javascript",
+    ".mjs": "javascript",
+    ".cjs": "javascript",
+    ".cs": "csharp",
+    ".java": "java",
+    ".go": "go",
+}
+
+_TS_PARSERS: dict[str, Any] = {}
+_TS_LOAD_FAILED: set[str] = set()
+
+_CONTAINER_NODE_TYPES = {
+    "class_declaration",
+    "class_expression",
+    "abstract_class_declaration",
+    "struct_declaration",
+    "record_declaration",
+    "interface_declaration",
+    "namespace_declaration",
+    "file_scoped_namespace_declaration",
+}
+
+_FUNCTION_NODE_TYPES: dict[str, set[str]] = {
+    "typescript": {"function_declaration", "generator_function_declaration", "method_definition"},
+    "tsx": {"function_declaration", "generator_function_declaration", "method_definition"},
+    "javascript": {"function_declaration", "generator_function_declaration", "method_definition"},
+    "csharp": {"method_declaration", "constructor_declaration"},
+    "java": {"method_declaration", "constructor_declaration"},
+    "go": {"function_declaration", "method_declaration"},
+}
+
+_IMPORT_NODE_TYPES = {
+    "import_statement",
+    "import_declaration",
+    "using_directive",
+    "package_clause",
 }
 
 
 @dataclass(frozen=True)
 class ExtractedUnit:
-    """Represents a logical Python code unit extracted via AST."""
+    """Represents a logical function/method code unit extracted via AST or Tree-sitter."""
 
     name: str
     line: int
     end_line: int
     code: str
+    language: str = "python"
+
+
+def detect_language(path: Path) -> Optional[str]:
+    """Return the normalized language key for a source file path, or None if unsupported."""
+    return SUPPORTED_CODE_EXTENSIONS.get(path.suffix.lower())
+
+
+def prompt_language_name(lang: str) -> str:
+    """Map internal parser language name to prompt language name."""
+    return "typescript" if lang == "tsx" else lang
+
+
+def get_tree_sitter_parser(lang: str) -> Any:
+    """Lazily initialize and cache a Tree-sitter parser for ``lang``."""
+    if lang in _TS_PARSERS:
+        return _TS_PARSERS[lang]
+    if lang in _TS_LOAD_FAILED:
+        return None
+    try:
+        from tree_sitter import Parser
+        import tree_sitter_language_pack as tslp
+
+        ts_lang = tslp.get_language(lang)
+        if ts_lang is None:
+            _TS_LOAD_FAILED.add(lang)
+            return None
+        parser = Parser()
+        parser.language = ts_lang
+        _TS_PARSERS[lang] = parser
+        return parser
+    except Exception:
+        _TS_LOAD_FAILED.add(lang)
+        return None
+
+
+def tree_sitter_available() -> bool:
+    """Return True if Tree-sitter and tree-sitter-language-pack are available."""
+    return get_tree_sitter_parser("typescript") is not None
 
 
 def _node_start_line(node: ast.AST) -> int:
@@ -71,6 +158,7 @@ def extract_units(code: str) -> tuple[str, list[ExtractedUnit]]:
                         line=start,
                         end_line=end,
                         code=text,
+                        language="python",
                     )
                 )
             elif isinstance(node, ast.ClassDef):
@@ -88,11 +176,144 @@ def extract_units(code: str) -> tuple[str, list[ExtractedUnit]]:
                     line=loose[0][0],
                     end_line=loose[-1][1],
                     code="\n".join(text for _, _, text in loose),
+                    language="python",
                 )
             )
 
     walk_body(tree.body, "", in_class=False)
     return imports, units
+
+
+def _ts_node_text(source_bytes: bytes, node: Any) -> str:
+    return source_bytes[node.start_byte : node.end_byte].decode("utf-8", errors="ignore")
+
+
+def _ts_child_name(source_bytes: bytes, node: Any) -> str:
+    name_node = node.child_by_field_name("name")
+    if name_node is not None:
+        return _ts_node_text(source_bytes, name_node).strip()
+    for child in node.children:
+        if child.type in {"identifier", "property_identifier", "type_identifier", "field_identifier"}:
+            return _ts_node_text(source_bytes, child).strip()
+    return "<anonymous>"
+
+
+def _ts_go_receiver_name(source_bytes: bytes, node: Any) -> str:
+    recv = node.child_by_field_name("receiver")
+    if recv is None:
+        return ""
+    for child in recv.children:
+        if child.type == "parameter_declaration":
+            type_node = child.child_by_field_name("type")
+            if type_node is not None:
+                raw = _ts_node_text(source_bytes, type_node).lstrip("*").strip()
+                if raw:
+                    return f"{raw}."
+    return ""
+
+
+def _ts_slice_lines(lines: list[str], start_node: Any, end_node: Any) -> tuple[int, int, str]:
+    start = start_node.start_point.row + 1
+    end = end_node.end_point.row + 1
+    snippet = textwrap.dedent("\n".join(lines[start - 1 : end]))
+    return start, end, snippet
+
+
+def _extract_tree_sitter_units(code: str, lang: str) -> tuple[str, list[ExtractedUnit]]:
+    parser = get_tree_sitter_parser(lang)
+    if parser is None:
+        raise RuntimeError(
+            f"Tree-sitter parser no disponible para '{lang}'. "
+            "Instala 'tree-sitter' y 'tree-sitter-language-pack'."
+        )
+
+    source_bytes = code.encode("utf-8", errors="ignore")
+    tree = parser.parse(source_bytes)
+    lines = code.splitlines()
+    fn_types = _FUNCTION_NODE_TYPES.get(lang, set())
+    display_lang = prompt_language_name(lang)
+
+    imports_list: list[str] = []
+    units: list[ExtractedUnit] = []
+
+    def walk(node: Any, prefix: str = "", export_parent: Any = None) -> None:
+        ntype = node.type
+
+        if ntype in _IMPORT_NODE_TYPES:
+            imports_list.append(_ts_node_text(source_bytes, node).strip())
+            return
+
+        if ntype == "export_statement":
+            for child in node.named_children:
+                walk(child, prefix=prefix, export_parent=node)
+            return
+
+        if ntype in fn_types:
+            span_node = export_parent if export_parent is not None else node
+            name = _ts_child_name(source_bytes, node)
+            if lang == "go" and ntype == "method_declaration":
+                recv_prefix = _ts_go_receiver_name(source_bytes, node)
+                full_name = f"{prefix}{recv_prefix}{name}"
+            else:
+                full_name = f"{prefix}{name}"
+            start, end, snippet = _ts_slice_lines(lines, span_node, span_node)
+            if snippet.strip():
+                units.append(
+                    ExtractedUnit(
+                        name=full_name,
+                        line=start,
+                        end_line=end,
+                        code=snippet,
+                        language=display_lang,
+                    )
+                )
+            return
+
+        if lang in {"typescript", "tsx", "javascript"} and ntype in {
+            "lexical_declaration",
+            "variable_declaration",
+        }:
+            found_fn_decl = False
+            for child in node.named_children:
+                if child.type == "variable_declarator":
+                    val = child.child_by_field_name("value")
+                    if val is not None and val.type in {"arrow_function", "function_expression", "function"}:
+                        found_fn_decl = True
+                        span_node = export_parent if export_parent is not None else node
+                        name = _ts_child_name(source_bytes, child)
+                        start, end, snippet = _ts_slice_lines(lines, span_node, span_node)
+                        if snippet.strip():
+                            units.append(
+                                ExtractedUnit(
+                                    name=f"{prefix}{name}",
+                                    line=start,
+                                    end_line=end,
+                                    code=snippet,
+                                    language=display_lang,
+                                )
+                            )
+            if found_fn_decl:
+                return
+
+        if ntype in _CONTAINER_NODE_TYPES:
+            container_name = _ts_child_name(source_bytes, node)
+            next_prefix = f"{prefix}{container_name}." if container_name != "<anonymous>" else prefix
+            for child in node.named_children:
+                walk(child, prefix=next_prefix, export_parent=None)
+            return
+
+        for child in node.named_children:
+            walk(child, prefix=prefix, export_parent=None)
+
+    walk(tree.root_node, prefix="", export_parent=None)
+    return "\n".join(imports_list), units
+
+
+def extract_units_for_language(code: str, lang: str) -> tuple[str, list[ExtractedUnit]]:
+    """Extract imports and function/method units for any supported language."""
+    if lang == "python":
+        return extract_units(code)
+    return _extract_tree_sitter_units(code, lang)
 
 
 def filter_units_by_lines(
@@ -110,22 +331,26 @@ def filter_units_by_lines(
     return selected
 
 
-def iter_python_files(
+def iter_source_files(
     target: Path,
     only: Optional[Iterable[str]] = None,
     ignored_dirs: Optional[set[str]] = None,
+    extensions: Optional[set[str]] = None,
 ) -> list[Path]:
-    """Return sorted Python files under ``target`` (supports single file or directory)."""
+    """Return sorted supported source files under ``target`` (Python, TS/JS, C#, Java, Go)."""
     ignored = ignored_dirs if ignored_dirs is not None else DEFAULT_IGNORED_DIRS
     only_filters = [s for s in (only or []) if s]
+    allowed_exts = extensions if extensions is not None else set(SUPPORTED_CODE_EXTENSIONS)
 
     if target.is_file():
-        files = [target] if target.suffix.lower() == ".py" else []
+        files = [target] if target.suffix.lower() in allowed_exts else []
     elif target.is_dir():
         files = sorted(
             p
-            for p in target.rglob("*.py")
-            if p.is_file() and not any(part in ignored for part in p.parts)
+            for p in target.rglob("*")
+            if p.is_file()
+            and p.suffix.lower() in allowed_exts
+            and not any(part in ignored for part in p.parts)
         )
     else:
         return []
@@ -133,6 +358,20 @@ def iter_python_files(
     if only_filters:
         files = [f for f in files if any(k in f.as_posix() for k in only_filters)]
     return files
+
+
+def iter_python_files(
+    target: Path,
+    only: Optional[Iterable[str]] = None,
+    ignored_dirs: Optional[set[str]] = None,
+) -> list[Path]:
+    """Return sorted Python files under ``target`` (supports single file or directory)."""
+    return iter_source_files(
+        target,
+        only=only,
+        ignored_dirs=ignored_dirs,
+        extensions={".py"},
+    )
 
 
 def _find_module(parts: list[str], base: Path) -> Optional[Path]:
