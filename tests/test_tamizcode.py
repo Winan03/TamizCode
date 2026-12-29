@@ -192,6 +192,9 @@ class TestGatekeeper(unittest.TestCase):
         cleaned = clean_patched_code("def ok():\\n    return 1")
         self.assertIn("\n    return 1", cleaned)
 
+        unclosed = clean_patched_code("```python\ndef ok():\n    return 1")
+        self.assertEqual(unclosed, "def ok():\n    return 1")
+
         res_bad = evaluate_patch("CWE-918", "def broken(:\n  pass")
         self.assertEqual(res_bad.patch_status, "rejected")
         self.assertIn("syntax_error", res_bad.reasons)
@@ -259,6 +262,8 @@ class TestReportsAndCli(unittest.TestCase):
         self.assertIn("filter-source", html_out)
         self.assertIn("filter-gate", html_out)
         self.assertIn("filter-severity", html_out)
+        self.assertIn("theme-toggle", html_out)
+        self.assertIn('data-theme="light"', html_out)
         self.assertIn("Student.create", html_out)
         self.assertIn("diff-add", html_out)
 

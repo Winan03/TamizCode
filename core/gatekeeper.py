@@ -89,13 +89,16 @@ class GatekeeperResult:
 
 
 def clean_patched_code(code: str) -> str:
-    """Unescape literal newlines/tabs, strip markdown fences, and dedent code."""
+    """Unescape literal newlines/tabs, strip markdown fences (closed or unclosed), and dedent code."""
     text = (code or "").strip("\n")
+    if "\n" not in text and "\\n" in text:
+        text = text.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\t", "\t")
     fence = re.search(r"```[\w+-]*[ \t]*\n(.*?)```", text, re.DOTALL)
     if fence:
         text = fence.group(1)
-    if "\n" not in text and "\\n" in text:
-        text = text.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\t", "\t")
+    else:
+        text = re.sub(r"^\s*```[\w+-]*[ \t]*\n", "", text)
+        text = re.sub(r"\n?```\s*$", "", text)
     return textwrap.dedent(text).strip("\n")
 
 

@@ -221,16 +221,19 @@ def _render_diff_html(original: str | None, patched: str | None) -> str:
             <div class="code-title">Diff unificado (antes / después)</div>
             <pre class="code-pre diff-pre">{diff_html}</pre>
           </div>
-          <div class="split-code">
-            <div>
-              <div class="code-title">Antes (original)</div>
-              <pre class="code-pre">{html.escape(original)}</pre>
+          <details class="split-details">
+            <summary class="split-summary">Ver comparación lado a lado (Antes / Después)</summary>
+            <div class="split-code">
+              <div>
+                <div class="code-title">Antes (original)</div>
+                <pre class="code-pre">{html.escape(original)}</pre>
+              </div>
+              <div>
+                <div class="code-title">Después (parche)</div>
+                <pre class="code-pre">{html.escape(patched)}</pre>
+              </div>
             </div>
-            <div>
-              <div class="code-title">Después (parche)</div>
-              <pre class="code-pre">{html.escape(patched)}</pre>
-            </div>
-          </div>
+          </details>
         </div>
         """
 
@@ -291,9 +294,21 @@ def render_html(report: dict[str, Any]) -> str:
         if is_vuln or item.get("patched_code"):
             diff_section = _render_diff_html(item.get("original_code"), item.get("patched_code"))
 
+        lang_tag = str(item.get("language") or "")
+        lang_badge = (
+            f'<span class="badge badge-lang">{html.escape(lang_tag)}</span>' if lang_tag else ""
+        )
+        meta_parts: list[str] = []
+        if bandit_b is not None or bandit_a is not None:
+            meta_parts.append(f"Bandit: {html.escape(str(bandit_b))} &rarr; {html.escape(str(bandit_a))}")
+        if uses_ps is not None:
+            meta_parts.append(f"%s: {html.escape(str(uses_ps))}")
+        meta_parts.append(f"Razones: {html.escape(reasons_str)}")
+        meta_line = " &middot; ".join(meta_parts)
+
         cards_html.append(
             f"""
-            <article class="finding-card"
+            <article class="finding-card card-sev-{html.escape(severity.lower())}"
               data-source="{html.escape(source)}"
               data-gate="{html.escape(gate)}"
               data-severity="{html.escape(severity)}"
@@ -302,20 +317,17 @@ def render_html(report: dict[str, Any]) -> str:
               <div class="card-head">
                 <div class="card-title">
                   <span class="badge badge-src">{html.escape(source)}</span>
+                  {lang_badge}
                   <span class="badge badge-sev sev-{html.escape(severity.lower())}">{html.escape(severity)}</span>
                   <span class="badge badge-cwe">{html.escape(category)}</span>
                   <span class="badge badge-gate gate-{html.escape(gate)}">{html.escape(gate)}</span>
-                  <strong>{html.escape(file_name)}::{html.escape(func_name)}</strong>
-                  <span class="muted">L{html.escape(str(line_no))}</span>
+                  <strong class="symbol-name">{html.escape(file_name)}::{html.escape(func_name)}</strong>
+                  <span class="line-pill">L{html.escape(str(line_no))}</span>
                 </div>
-                <div class="card-meta muted">
-                  Bandit: {html.escape(str(bandit_b))} &rarr; {html.escape(str(bandit_a))} |
-                  %s: {html.escape(str(uses_ps))} |
-                  Razones: {html.escape(reasons_str)}
-                </div>
+                <div class="card-meta muted">{meta_line}</div>
               </div>
-              {f'<p class="analysis">{html.escape(analysis)}</p>' if analysis else ''}
-              {f'<p class="plain muted">{html.escape(plain_exp)}</p>' if plain_exp else ''}
+              {f'<div class="analysis-box"><span class="box-label">Análisis técnico</span><p class="analysis">{html.escape(analysis)}</p></div>' if analysis else ''}
+              {f'<div class="plain-box"><span class="box-label">Explicación simple</span><p class="plain">{html.escape(plain_exp)}</p></div>' if plain_exp else ''}
               {diff_section}
             </article>
             """
@@ -333,7 +345,7 @@ def render_html(report: dict[str, Any]) -> str:
 
         cards_html.append(
             f"""
-            <article class="finding-card"
+            <article class="finding-card card-sev-{html.escape(severity.lower())}"
               data-source="{html.escape(source)}"
               data-gate="none"
               data-severity="{html.escape(severity)}"
@@ -344,8 +356,8 @@ def render_html(report: dict[str, Any]) -> str:
                   <span class="badge badge-src">{html.escape(source)}</span>
                   <span class="badge badge-sev sev-{html.escape(severity.lower())}">{html.escape(severity)}</span>
                   <span class="badge badge-cwe">{html.escape(category)}</span>
-                  <strong>{html.escape(file_name)}</strong>
-                  <span class="muted">L{html.escape(str(line_no))}</span>
+                  <strong class="symbol-name">{html.escape(file_name)}</strong>
+                  <span class="line-pill">L{html.escape(str(line_no))}</span>
                 </div>
                 {f'<div class="card-meta muted">Regla: {html.escape(rule_id)}</div>' if rule_id else ''}
               </div>
@@ -366,20 +378,65 @@ def render_html(report: dict[str, Any]) -> str:
     ctx_label = html.escape(str(meta.get("use_context", False)))
 
     return f"""<!DOCTYPE html>
-<html lang="es">
+<html lang="es" data-theme="light">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>TamizCode Security Report - {target_label}</title>
   <style>
-    :root {{
-      --bg: #0f172a;
-      --panel: #1e293b;
-      --panel-2: #0b1220;
+    :root, [data-theme="light"] {{
+      --bg: #f8fafc;
+      --panel: #ffffff;
+      --panel-2: #f8fafc;
+      --plain-bg: #f0fdfa;
+      --plain-border: #ccfbf1;
+      --text: #0f172a;
+      --heading: #0f172a;
+      --muted: #475569;
+      --border: #e2e8f0;
+      --accent: #0f766e;
+      --shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --badge-src-bg: #f0fdfa; --badge-src-fg: #0f766e; --badge-src-bd: #99f6e4;
+      --badge-lang-bg: #f1f5f9; --badge-lang-fg: #334155; --badge-lang-bd: #cbd5e1;
+      --badge-cwe-bg: #f8fafc; --badge-cwe-fg: #0f172a; --badge-cwe-bd: #cbd5e1;
+      --sev-crit-bg: #fef2f2; --sev-crit-fg: #991b1b; --sev-crit-bd: #fecaca;
+      --sev-high-bg: #fff7ed; --sev-high-fg: #9a3412; --sev-high-bd: #fed7aa;
+      --sev-med-bg: #fefce8; --sev-med-fg: #854d0e; --sev-med-bd: #fde68a;
+      --sev-low-bg: #eff6ff; --sev-low-fg: #1e40af; --sev-low-bd: #bfdbfe;
+      --sev-none-bg: #f1f5f9; --sev-none-fg: #475569; --sev-none-bd: #cbd5e1;
+      --gate-ok-bg: #f0fdf4; --gate-ok-fg: #166534; --gate-ok-bd: #bbf7d0;
+      --gate-man-bg: #fffbeb; --gate-man-fg: #92400e; --gate-man-bd: #fde68a;
+      --gate-rej-bg: #fef2f2; --gate-rej-fg: #991b1b; --gate-rej-bd: #fecaca;
+      --diff-add-bg: #dcfce7; --diff-add-fg: #14532d;
+      --diff-del-bg: #fee2e2; --diff-del-fg: #7f1d1d;
+      --diff-hdr-fg: #0f766e; --diff-ctx-fg: #334155;
+    }}
+    [data-theme="dark"] {{
+      --bg: #0b0f17;
+      --panel: #111827;
+      --panel-2: #090d14;
+      --plain-bg: rgba(15, 118, 110, 0.14);
+      --plain-border: rgba(45, 212, 191, 0.28);
       --text: #e2e8f0;
+      --heading: #f8fafc;
       --muted: #94a3b8;
-      --border: #334155;
-      --accent: #38bdf8;
+      --border: #1f2937;
+      --accent: #2dd4bf;
+      --shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+      --badge-src-bg: rgba(15, 118, 110, 0.25); --badge-src-fg: #5eead4; --badge-src-bd: #0f766e;
+      --badge-lang-bg: #1f2937; --badge-lang-fg: #cbd5e1; --badge-lang-bd: #374151;
+      --badge-cwe-bg: #1e293b; --badge-cwe-fg: #f1f5f9; --badge-cwe-bd: #334155;
+      --sev-crit-bg: rgba(153, 27, 27, 0.35); --sev-crit-fg: #fecaca; --sev-crit-bd: #ef4444;
+      --sev-high-bg: rgba(154, 52, 18, 0.35); --sev-high-fg: #fed7aa; --sev-high-bd: #f97316;
+      --sev-med-bg: rgba(133, 77, 14, 0.35); --sev-med-fg: #fef08a; --sev-med-bd: #eab308;
+      --sev-low-bg: rgba(30, 64, 175, 0.35); --sev-low-fg: #bfdbfe; --sev-low-bd: #3b82f6;
+      --sev-none-bg: #1e293b; --sev-none-fg: #94a3b8; --sev-none-bd: #334155;
+      --gate-ok-bg: rgba(20, 83, 45, 0.45); --gate-ok-fg: #bbf7d0; --gate-ok-bd: #16a34a;
+      --gate-man-bg: rgba(120, 53, 15, 0.45); --gate-man-fg: #fde68a; --gate-man-bd: #d97706;
+      --gate-rej-bg: rgba(127, 29, 29, 0.45); --gate-rej-fg: #fecaca; --gate-rej-bd: #dc2626;
+      --diff-add-bg: rgba(34, 197, 94, 0.16); --diff-add-fg: #86efac;
+      --diff-del-bg: rgba(239, 68, 68, 0.18); --diff-del-fg: #fca5a5;
+      --diff-hdr-fg: #2dd4bf; --diff-ctx-fg: #cbd5e1;
     }}
     * {{ box-sizing: border-box; }}
     body {{
@@ -387,79 +444,127 @@ def render_html(report: dict[str, Any]) -> str:
       font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
       background: var(--bg);
       color: var(--text);
-      line-height: 1.5;
+      line-height: 1.55;
+      transition: background 0.15s ease, color 0.15s ease;
     }}
-    .container {{ max-width: 1200px; margin: 0 auto; padding: 24px; }}
-    header {{ display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 20px; }}
-    h1 {{ margin: 0; font-size: 1.6rem; color: #f8fafc; }}
-    .muted {{ color: var(--muted); font-size: 0.9rem; }}
-    .kpis {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 20px; }}
-    .kpi {{ background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px; }}
-    .kpi .val {{ font-size: 1.5rem; font-weight: 700; color: #f8fafc; }}
-    .kpi .lbl {{ font-size: 0.8rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }}
-    .filters {{
-      display: flex; flex-wrap: wrap; gap: 12px; align-items: center;
+    .container {{ max-width: 1180px; margin: 0 auto; padding: 28px 24px 48px; }}
+    header {{ display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 22px; }}
+    .eyebrow {{
+      font-size: 0.72rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
+      color: var(--accent); margin-bottom: 4px;
+    }}
+    h1 {{ margin: 0 0 6px; font-size: 1.55rem; color: var(--heading); letter-spacing: -0.02em; }}
+    .header-actions {{ display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }}
+    .theme-btn {{
+      background: var(--panel); color: var(--text); border: 1px solid var(--border);
+      border-radius: 8px; padding: 7px 12px; font-size: 0.82rem; font-weight: 600;
+      cursor: pointer; box-shadow: var(--shadow);
+    }}
+    .theme-btn:hover {{ border-color: var(--accent); color: var(--accent); }}
+    .muted {{ color: var(--muted); font-size: 0.86rem; }}
+    code {{
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 0.84em; background: var(--panel-2); padding: 1px 5px;
+      border-radius: 4px; border: 1px solid var(--border);
+    }}
+    .kpis {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 18px; }}
+    .kpi {{
       background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
-      padding: 14px; margin-bottom: 20px;
+      padding: 14px 16px; box-shadow: var(--shadow);
     }}
-    .filters label {{ display: flex; flex-direction: column; gap: 4px; font-size: 0.8rem; color: var(--muted); }}
+    .kpi .val {{ font-size: 1.55rem; font-weight: 700; color: var(--heading); line-height: 1.2; }}
+    .kpi.kpi-accent .val {{ color: var(--accent); }}
+    .kpi .lbl {{ font-size: 0.74rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; margin-top: 4px; font-weight: 600; }}
+    .filters {{
+      display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end;
+      background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+      padding: 14px 16px; margin-bottom: 20px; box-shadow: var(--shadow);
+    }}
+    .filters label {{ display: flex; flex-direction: column; gap: 4px; font-size: 0.76rem; font-weight: 600; color: var(--muted); }}
     .filters select, .filters input[type="search"] {{
       background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
-      border-radius: 6px; padding: 6px 10px; font-size: 0.9rem;
+      border-radius: 7px; padding: 7px 10px; font-size: 0.88rem; min-width: 140px;
     }}
-    .filters .chk {{ flex-direction: row; align-items: center; gap: 8px; padding-top: 16px; color: var(--text); }}
+    .filters input[type="search"] {{ min-width: 220px; }}
+    .filters .chk {{ flex-direction: row; align-items: center; gap: 8px; padding: 8px 4px; color: var(--text); font-weight: 500; }}
     .finding-card {{
-      background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
-      padding: 16px; margin-bottom: 14px;
+      background: var(--panel); border: 1px solid var(--border); border-left: 4px solid var(--border);
+      border-radius: 10px; padding: 18px; margin-bottom: 14px; box-shadow: var(--shadow);
     }}
-    .card-head {{ display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; align-items: center; }}
-    .card-title {{ display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }}
+    .card-sev-critical {{ border-left-color: #dc2626; }}
+    .card-sev-high {{ border-left-color: #ea580c; }}
+    .card-sev-medium {{ border-left-color: #ca8a04; }}
+    .card-sev-low {{ border-left-color: #2563eb; }}
+    .card-head {{ display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; align-items: center; padding-bottom: 10px; border-bottom: 1px solid var(--border); }}
+    .card-title {{ display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }}
+    .symbol-name {{ font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 0.92rem; color: var(--heading); }}
+    .line-pill {{ font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 0.78rem; color: var(--muted); }}
     .badge {{
-      display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.75rem; font-weight: 600;
-      border: 1px solid transparent;
+      display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 0.72rem; font-weight: 600;
+      border: 1px solid transparent; letter-spacing: 0.01em;
     }}
-    .badge-src {{ background: #1d4ed8; color: #dbeafe; }}
-    .badge-cwe {{ background: #334155; color: #f1f5f9; }}
-    .sev-critical {{ background: #7f1d1d; color: #fecaca; border-color: #ef4444; }}
-    .sev-high {{ background: #7c2d12; color: #fed7aa; border-color: #f97316; }}
-    .sev-medium {{ background: #713f12; color: #fef08a; border-color: #eab308; }}
-    .sev-low {{ background: #1e3a8a; color: #bfdbfe; }}
-    .sev-none {{ background: #1e293b; color: #94a3b8; border-color: #475569; }}
-    .gate-ready_for_review {{ background: #14532d; color: #bbf7d0; }}
-    .gate-manual_review {{ background: #78350f; color: #fde68a; }}
-    .gate-rejected {{ background: #7f1d1d; color: #fecaca; }}
-    .gate-none {{ background: #1e293b; color: #94a3b8; border-color: #475569; }}
-    .analysis {{ margin: 10px 0 4px; }}
-    .plain {{ margin: 0 0 10px; }}
-    .diff-tabs {{ margin-top: 12px; display: flex; flex-direction: column; gap: 10px; }}
-    .split-code {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; }}
-    .code-title {{ font-size: 0.8rem; color: var(--accent); margin-bottom: 4px; font-weight: 600; }}
+    .badge-src {{ background: var(--badge-src-bg); color: var(--badge-src-fg); border-color: var(--badge-src-bd); }}
+    .badge-lang {{ background: var(--badge-lang-bg); color: var(--badge-lang-fg); border-color: var(--badge-lang-bd); }}
+    .badge-cwe {{ background: var(--badge-cwe-bg); color: var(--badge-cwe-fg); border-color: var(--badge-cwe-bd); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }}
+    .sev-critical {{ background: var(--sev-crit-bg); color: var(--sev-crit-fg); border-color: var(--sev-crit-bd); }}
+    .sev-high {{ background: var(--sev-high-bg); color: var(--sev-high-fg); border-color: var(--sev-high-bd); }}
+    .sev-medium {{ background: var(--sev-med-bg); color: var(--sev-med-fg); border-color: var(--sev-med-bd); }}
+    .sev-low {{ background: var(--sev-low-bg); color: var(--sev-low-fg); border-color: var(--sev-low-bd); }}
+    .sev-none {{ background: var(--sev-none-bg); color: var(--sev-none-fg); border-color: var(--sev-none-bd); }}
+    .gate-ready_for_review {{ background: var(--gate-ok-bg); color: var(--gate-ok-fg); border-color: var(--gate-ok-bd); }}
+    .gate-manual_review {{ background: var(--gate-man-bg); color: var(--gate-man-fg); border-color: var(--gate-man-bd); }}
+    .gate-rejected {{ background: var(--gate-rej-bg); color: var(--gate-rej-fg); border-color: var(--gate-rej-bd); }}
+    .gate-none {{ background: var(--sev-none-bg); color: var(--sev-none-fg); border-color: var(--sev-none-bd); }}
+    .box-label {{
+      display: inline-block; font-size: 0.7rem; font-weight: 700; text-transform: uppercase;
+      letter-spacing: 0.05em; color: var(--muted); margin-bottom: 3px;
+    }}
+    .analysis-box {{ margin-top: 12px; }}
+    .analysis {{ margin: 0; font-size: 0.92rem; color: var(--text); }}
+    .plain-box {{
+      margin-top: 10px; padding: 10px 12px; border-radius: 8px;
+      background: var(--plain-bg); border: 1px solid var(--plain-border);
+    }}
+    .plain-box .box-label {{ color: var(--accent); }}
+    .plain {{ margin: 0; font-size: 0.88rem; color: var(--text); }}
+    .diff-tabs {{ margin-top: 14px; display: flex; flex-direction: column; gap: 10px; }}
+    .split-details {{ margin-top: 2px; }}
+    .split-summary {{
+      cursor: pointer; font-size: 0.82rem; font-weight: 600; color: var(--accent);
+      user-select: none; padding: 4px 0;
+    }}
+    .split-code {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; margin-top: 8px; }}
+    .code-title {{ font-size: 0.78rem; color: var(--muted); margin-bottom: 5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }}
     .code-pre {{
       margin: 0; padding: 12px; background: var(--panel-2); border: 1px solid var(--border);
       border-radius: 8px; overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-      font-size: 0.82rem; white-space: pre;
+      font-size: 0.81rem; white-space: pre; line-height: 1.5;
     }}
     .diff-pre {{ white-space: normal; }}
-    .diff-line {{ white-space: pre; padding: 1px 6px; border-radius: 3px; }}
-    .diff-add {{ background: rgba(34, 197, 94, 0.16); color: #86efac; }}
-    .diff-del {{ background: rgba(239, 68, 68, 0.18); color: #fca5a5; }}
-    .diff-hdr {{ color: #38bdf8; font-weight: 600; }}
-    .diff-ctx {{ color: #cbd5e1; }}
+    .diff-line {{ white-space: pre; padding: 1px 8px; border-radius: 3px; }}
+    .diff-add {{ background: var(--diff-add-bg); color: var(--diff-add-fg); }}
+    .diff-del {{ background: var(--diff-del-bg); color: var(--diff-del-fg); }}
+    .diff-hdr {{ color: var(--diff-hdr-fg); font-weight: 600; }}
+    .diff-ctx {{ color: var(--diff-ctx-fg); }}
   </style>
 </head>
 <body>
   <div class="container">
     <header>
       <div>
-        <h1>TamizCode &mdash; Reporte de Auditoría de Seguridad</h1>
-        <div class="muted">Objetivo: <code>{target_label}</code> | Modelo: <code>{model_label}</code> | Contexto: <code>{ctx_label}</code></div>
+        <div class="eyebrow">TamizCode &middot; Security Audit Report</div>
+        <h1>Reporte de Auditoría de Seguridad</h1>
+        <div class="muted">Objetivo: <code>{target_label}</code> &middot; Modelo: <code>{model_label}</code> &middot; Contexto: <code>{ctx_label}</code></div>
       </div>
-      <div class="muted" id="visible-counter"></div>
+      <div class="header-actions">
+        <div class="muted" id="visible-counter"></div>
+        <button type="button" class="theme-btn" id="theme-toggle">Modo oscuro</button>
+      </div>
     </header>
 
     <section class="kpis">
       <div class="kpi"><div class="val">{len(llm_results)}</div><div class="lbl">Unidades LLM</div></div>
-      <div class="kpi"><div class="val">{len(vulns)}</div><div class="lbl">Vulnerables LLM</div></div>
+      <div class="kpi kpi-accent"><div class="val">{len(vulns)}</div><div class="lbl">Vulnerables LLM</div></div>
       <div class="kpi"><div class="val">{len(det_results)}</div><div class="lbl">Deterministas</div></div>
       <div class="kpi"><div class="val">{ready_count}</div><div class="lbl">Ready for Review</div></div>
       <div class="kpi"><div class="val">{manual_count}</div><div class="lbl">Manual Review</div></div>
@@ -504,6 +609,22 @@ def render_html(report: dict[str, Any]) -> str:
 
   <script>
     (function () {{
+      const rootEl = document.documentElement;
+      const themeBtn = document.getElementById("theme-toggle");
+      function setTheme(theme) {{
+        rootEl.setAttribute("data-theme", theme);
+        themeBtn.textContent = theme === "dark" ? "Modo claro" : "Modo oscuro";
+        try {{ localStorage.setItem("tamizcode-theme", theme); }} catch (_) {{}}
+      }}
+      try {{
+        const saved = localStorage.getItem("tamizcode-theme");
+        if (saved === "dark" || saved === "light") setTheme(saved);
+      }} catch (_) {{}}
+      themeBtn.addEventListener("click", () => {{
+        const next = rootEl.getAttribute("data-theme") === "dark" ? "light" : "dark";
+        setTheme(next);
+      }});
+
       const srcEl = document.getElementById("filter-source");
       const gateEl = document.getElementById("filter-gate");
       const sevEl = document.getElementById("filter-severity");
