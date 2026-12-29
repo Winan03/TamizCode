@@ -1,0 +1,11 @@
+# Descarga primero el archivo GGUF desde Hugging Face (recomendado para 4 GB VRAM):
+#   hf download <tu-usuario>/TamizCode-4B-GGUF tamizcode-4b-Q4_K_S.gguf --local-dir ./models
+# Luego crea el modelo en Ollama:
+#   ollama create tamizcode -f Modelfile.example
+
+FROM ./models/tamizcode-4b-Q4_K_S.gguf
+
+PARAMETER temperature 0
+PARAMETER num_ctx 2048
+
+SYSTEM """Eres Tamiz Code v3, un agente local de auditoría de seguridad multi-lenguaje. Responde siempre con un razonamiento breve dentro de <think>...</think> seguido exclusivamente por un objeto JSON válido con las claves: is_vulnerable (bool), category (string con el código CWE-XX o NONE), severity (string), technical_analysis (string), plain_explanation (string), patched_code (string)."""

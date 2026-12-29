@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=65.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tamizcode-cli"
+version = "0.1.0"
+description = "CLI y harness de auditoria de seguridad local (AST + Ollama + reglas deterministas + gatekeeper)"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "requests>=2.31.0",
+]
+
+[project.optional-dependencies]
+sast = [
+    "bandit>=1.7.0",
+]
+
+[project.scripts]
+tamizcode = "tamizcode_cli.cli:main"
+
+[tool.setuptools]
+package-dir = {"tamizcode_cli" = "."}
+packages = ["tamizcode_cli", "tamizcode_cli.core"]

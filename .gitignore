@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+*.whl
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Models & large binaries (hosted on Hugging Face, never in Git)
+*.gguf
+*.bin
+*.safetensors
+models/
+
+# Generated audit reports & scratch outputs
+reporte_*.json
+reporte_*.md
+reporte_*.html
+reporte_*.sarif
+*.sarif
+.pytest_cache/
+.mypy_cache/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
