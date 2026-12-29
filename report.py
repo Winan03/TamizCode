@@ -253,6 +253,18 @@ def _render_diff_html(original: str | None, patched: str | None) -> str:
     """
 
 
+def _display_target_name(raw_target: str) -> str:
+    """Avoid leaking local absolute user paths in shareable HTML/Markdown headers."""
+    text = (raw_target or "").strip().replace("\\", "/")
+    if not text:
+        return "TamizCode Audit"
+    is_abs = text.startswith("/") or (len(text) >= 3 and text[1] == ":" and text[2] == "/")
+    if not is_abs:
+        return text
+    parts = [p for p in text.split("/") if p]
+    return "/".join(parts[-2:]) if len(parts) >= 2 else (parts[-1] if parts else text)
+
+
 def render_html(report: dict[str, Any]) -> str:
     """Render a standalone, dependency-free HTML security report with filters and diffs."""
     meta = report.get("metadata") or {}
@@ -373,7 +385,7 @@ def render_html(report: dict[str, Any]) -> str:
         f'<option value="{html.escape(s)}">{html.escape(s)}</option>' for s in all_severities
     )
 
-    target_label = html.escape(str(meta.get("target") or "TamizCode Audit"))
+    target_label = html.escape(_display_target_name(str(meta.get("target") or "TamizCode Audit")))
     model_label = html.escape(str(meta.get("model") or "tamizcode-v2"))
     ctx_label = html.escape(str(meta.get("use_context", False)))
 
